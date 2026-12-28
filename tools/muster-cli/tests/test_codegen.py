@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from conftest import BOARDS, FIRMWARE_SRC, SOURCE, host_cxx
+from conftest import BOARDS, FIRMWARE_SRC, SOURCE, host_cxx, no_host_cxx
 from muster_cli import pipeline as P
 from muster_cli.codegen import generate_header
 
@@ -142,7 +142,7 @@ def test_generated_glue_round_trip_on_host(project, tmp_path):
     board on a loopback bus, and call every task through its stub."""
     cxx = host_cxx()
     if cxx is None:
-        pytest.skip("no host C++ compiler (set MUSTER_HOST_CXX, or MUSTER_HOST_CXX=wsl)")
+        no_host_cxx()
     out, _ = project
     (tmp_path / "Arduino.h").write_text(ARDUINO_STUB)
     (tmp_path / "harness.cpp").write_text(HARNESS)

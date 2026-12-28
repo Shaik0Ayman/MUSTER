@@ -21,11 +21,11 @@ server). The keys from the first, regex-based analyser are kept unchanged:
            needs, cost, ram_kb
   globals: [names]
 and extended with:
-  tasks[]: line, end_line, param_list [{name, spelling, type}], returns,
+  tasks[]: qualified (name with its namespaces), line, end_line, param_list [{name, spelling, type}], returns,
            args_bytes, ret_bytes, errors [], warnings []
   types:   {struct name: {"fields": [{name, type}], "size": bytes}}
   diagnostics: [compiler errors outside what the analyser reports itself]
-  modules[]: name, line, end_line, needs, ram_kb, count, errors, warnings
+  modules[]: name, qualified, line, end_line, needs, ram_kb, count, errors, warnings
              (MUSTER_MODULE(...) functions: int8_t name(uint8_t event))
   local_headers: project headers the sketch includes (paths relative to it),
              whose tasks and modules count as part of the program
@@ -44,6 +44,8 @@ from . import wiretypes as wt
 SHIM = Path(__file__).parent / "shim"
 KNOWN_NEEDS = {"fpu", "wifi", "ble"}
 CK, TK = ci.CursorKind, ci.TypeKind
+EXTERN_C = (CK.LINKAGE_SPEC, CK.UNEXPOSED_DECL)          # which one depends on the libclang
+FILE_SCOPE = (CK.TRANSLATION_UNIT, CK.NAMESPACE, CK.STRUCT_DECL, CK.CLASS_DECL) + EXTERN_C
 
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 BUILTIN_NAMES = {
@@ -60,26 +62,50 @@ class AnalysisError(Exception):
 
 
 # ------------------------------------------------------------- parsing
-def _stub_missing_headers(text, search_dirs, stub_dir):
-    """Write an empty header for every include we cannot find, so clang does
-    not stop at 'file not found'. Returns the names that were stubbed."""
-    stubbed = []
+def _includes(text, here, src_dir, seen):
+    """(name, directory of the file including it) for the sketch's includes and
+    those of the project headers it pulls in."""
     for name in INCLUDE_RE.findall(text):
-        if any((Path(d) / name).is_file() for d in search_dirs):
+        yield name, here
+        for d in (here, src_dir):
+            p = (d / name).resolve()
+            if p.is_file():
+                if p not in seen:
+                    seen.add(p)
+                    yield from _includes(p.read_text(encoding="utf-8", errors="replace"),
+                                         p.parent, src_dir, seen)
+                break
+
+
+def _stub_missing_headers(text, src_dir, search_dirs, tmp_dir):
+    """Write an empty header for every include we cannot find, so clang does
+    not stop at 'file not found'. Returns (stub directory, names stubbed)."""
+    missing = []
+    for name, here in _includes(text, src_dir, src_dir, set()):
+        # An absolute path cannot be stubbed without writing outside tmp_dir.
+        if name not in missing and not Path(name).anchor and \
+                not any((Path(d) / name).is_file() for d in (here, *search_dirs)):
+            missing.append(name)
+    # Deep enough that "../../x.h" still lands inside tmp_dir.
+    stub_dir = Path(tmp_dir).joinpath(*["_"] * max([Path(n).parts.count("..") for n in missing] + [0]))
+    stub_dir.mkdir(parents=True, exist_ok=True)
+    stubbed = []
+    for name in missing:
+        target = stub_dir / name
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("#pragma once\n")
+        except OSError:                 # e.g. <Eigen> and <Eigen/Dense>: clang reports it
             continue
-        target = Path(stub_dir) / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("#pragma once\n")
         stubbed.append(name)
-    return stubbed
+    return stub_dir, stubbed
 
 
 def _parse(text, filename, include_dirs):
     tmp = tempfile.TemporaryDirectory()
-    stub_dir = Path(tmp.name)
     src_dir = Path(filename).resolve().parent
     search = [SHIM, src_dir, *include_dirs]
-    stubbed = _stub_missing_headers(text, search, stub_dir)
+    stub_dir, stubbed = _stub_missing_headers(text, src_dir, search, tmp.name)
     args = ["-x", "c++", "-std=c++11", "--target=x86_64-unknown-linux-gnu",
             "-nostdinc", "-nostdinc++", "-isystem", str(SHIM), "-isystem", str(stub_dir),
             "-I", str(src_dir), "-include", str(SHIM / "muster_analysis.h")]
@@ -181,9 +207,21 @@ class _Resolver:
             return None
         if name in self.types:
             return {"kind": "struct", "name": name}
+        if decl.get_definition() is None:
+            errors.append(f"{where}: struct {name} is declared but not defined here.")
+            return None
         fields, ok = [], True
+        ctors = [c for c in decl.get_children() if c.kind == CK.CONSTRUCTOR]
+        if ctors and not any(c.is_default_constructor() for c in ctors):
+            errors.append(f"struct {name} has no default constructor; the receiving board "
+                          f"cannot create one to decode into.")
+            ok = False
         for c in decl.get_children():
-            if c.kind == CK.CXX_BASE_SPECIFIER:
+            if c.kind in (CK.UNION_DECL, CK.STRUCT_DECL) and c.is_anonymous():
+                errors.append(f"struct {name} has an unnamed struct or union inside; name its "
+                              f"type and give it a field name (and use a struct, not a union).")
+                ok = False
+            elif c.kind == CK.CXX_BASE_SPECIFIER:
                 errors.append(f"struct {name} has a base class; muster sends plain structs only.")
                 ok = False
             elif c.kind == CK.CXX_METHOD and c.is_virtual_method():
@@ -192,6 +230,14 @@ class _Resolver:
             elif c.kind == CK.FIELD_DECL:
                 if c.is_bitfield():
                     errors.append(f"field {name}.{c.spelling} is a bit-field; use a whole uint8_t/uint16_t.")
+                    ok = False
+                    continue
+                if c.access_specifier != ci.AccessSpecifier.PUBLIC:
+                    errors.append(f"field {name}.{c.spelling} is not public; muster cannot read it.")
+                    ok = False
+                    continue
+                if _is_const(c.type):
+                    errors.append(f"field {name}.{c.spelling} is const; muster cannot decode into it.")
                     ok = False
                     continue
                 d = self.resolve(c.type, f"field {name}.{c.spelling}", errors, allow_array=True)
@@ -247,25 +293,37 @@ def _parse_annotation(text, name, errors, kind="task"):
 
 
 def _body_facts(fn):
-    """File-level variables the body touches, and static locals it declares."""
-    touched, statics = set(), set()
+    """File-level variables (and static members) the body touches, itself or
+    through the functions it calls, and the static locals it declares."""
+    touched, statics, seen = set(), set(), set()
 
     def walk(c):
-        if c.kind == CK.DECL_REF_EXPR:
+        if c.kind in (CK.DECL_REF_EXPR, CK.MEMBER_REF_EXPR):
             ref = c.referenced
-            if (ref is not None and ref.kind == CK.VAR_DECL
+            if ref is None:
+                pass
+            elif ref.kind in (CK.FUNCTION_DECL, CK.CXX_METHOD):
+                body(ref.get_definition())
+            elif (ref.kind == CK.VAR_DECL
                     and ref.semantic_parent is not None
-                    and ref.semantic_parent.kind in (CK.TRANSLATION_UNIT, CK.NAMESPACE)
-                    and not _is_const(ref.type)):
+                    and ref.semantic_parent.kind in FILE_SCOPE
+                    and not _is_const(ref.type)
+                    and not _under(ref.location.file.name, SHIM)):    # Serial: each board's own
                 touched.add(ref.spelling)
         elif c.kind == CK.VAR_DECL and c.storage_class == ci.StorageClass.STATIC:
             statics.add(c.spelling)
         for ch in c.get_children():
             walk(ch)
 
-    for ch in fn.get_children():
-        if ch.kind == CK.COMPOUND_STMT:
-            walk(ch)
+    def body(f):
+        if f is None or f.get_usr() in seen:
+            return
+        seen.add(f.get_usr())
+        for ch in f.get_children():
+            if ch.kind == CK.COMPOUND_STMT:
+                walk(ch)
+
+    body(fn)
     return sorted(touched), sorted(statics)
 
 
@@ -283,14 +341,21 @@ def _module_annotation(fn):
     return None
 
 
-def _walk_decls(cursor, path, stub_dir):
+def _walk_decls(cursor, path, stub_dir, scope="", end=0):
+    """(declaration, its scope as "ns::", last line of the outermost namespace or
+    extern "C" block around it: generated code cannot go inside one)."""
     for c in cursor.get_children():
         if not _in_project(c, path, stub_dir):
             continue
+        last = end or c.extent.end.line
         if c.kind == CK.NAMESPACE:
-            yield from _walk_decls(c, path, stub_dir)
+            anonymous = c.is_anonymous() or not c.spelling
+            yield from _walk_decls(c, path, stub_dir,
+                                   scope if anonymous else f"{scope}{c.spelling}::", last)
+        elif c.kind in EXTERN_C:
+            yield from _walk_decls(c, path, stub_dir, scope, last)
         else:
-            yield c
+            yield c, scope, last
 
 
 def analyze(source_text, filename="main.cpp", include_dirs=()):
@@ -303,10 +368,10 @@ def analyze(source_text, filename="main.cpp", include_dirs=()):
 
 def analyze_file(path, include_dirs=()):
     p = Path(path)
-    return analyze(p.read_text(encoding="utf-8"), str(p), include_dirs)
+    return analyze(p.read_text(encoding="utf-8-sig"), str(p), include_dirs)
 
 
-def _module(c, ann, names):
+def _module(c, scope, ann, names):
     name = c.spelling
     errors, warnings = [], []
     if c.kind == CK.CXX_METHOD:
@@ -319,7 +384,7 @@ def _module(c, ann, names):
         errors.append(f"module '{name}' must be declared int8_t {name}(uint8_t event): it is "
                       f"called with MUSTER_MOD_START (return < 0 to decline), MUSTER_MOD_RUN "
                       f"(often) and MUSTER_MOD_STOP")
-    return {"name": name, **_parse_annotation(ann, name, errors, "module"),
+    return {"name": name, "qualified": scope + name, **_parse_annotation(ann, name, errors, "module"),
             "line": c.extent.start.line, "end_line": c.extent.end.line,
             "errors": errors, "warnings": warnings}
 
@@ -328,7 +393,7 @@ def _analyze_tu(tu, path, stubbed, stub_dir):
     res = _Resolver()
     tasks, modules, globals_, names = [], [], set(), {}
     insert_line, has_gen = 0, False
-    local_headers, module_names = [], set()
+    local_headers, module_names, outside = [], set(), []
 
     for inc in tu.get_includes():
         if inc.depth == 1 and Path(inc.include.name).name == "muster_gen.h":
@@ -341,8 +406,11 @@ def _analyze_tu(tu, path, stubbed, stub_dir):
                 local_headers.append(rel)
             if inc.depth == 1:
                 insert_line = max(insert_line, inc.location.line)
+        elif not any(_under(f, d) for d in (Path(path).parent, SHIM, stub_dir)):
+            outside.append(f"line {inc.location.line}: '{f}' is outside the sketch's directory: it "
+                           f"is not copied into the generated project and tasks in it are ignored")
 
-    for c in _walk_decls(tu.cursor, path, stub_dir):
+    for c, scope, last_line in _walk_decls(tu.cursor, path, stub_dir):
         if c.kind == CK.VAR_DECL and not _is_const(c.type):
             globals_.add(c.spelling)
         if c.kind not in (CK.FUNCTION_DECL, CK.CXX_METHOD):
@@ -354,10 +422,10 @@ def _analyze_tu(tu, path, stubbed, stub_dir):
             mann = _module_annotation(c)
             if mann is not None and c.spelling not in module_names:
                 module_names.add(c.spelling)
-                modules.append(_module(c, mann, names))
+                modules.append(_module(c, scope, mann, names))
                 if _under(c.location.file.name, Path(path).parent) and \
                         Path(c.location.file.name).resolve() == Path(path).resolve():
-                    insert_line = max(insert_line, c.extent.end.line)
+                    insert_line = max(insert_line, last_line)
             continue
         name = c.spelling
         errors, warnings = [], []
@@ -368,9 +436,12 @@ def _analyze_tu(tu, path, stubbed, stub_dir):
         names[name] = True
         meta = _parse_annotation(ann, name, errors)
 
-        params = []
+        params, taken = [], {a.spelling for a in c.get_arguments()}
         for i, a in enumerate(c.get_arguments()):
             pname = a.spelling or f"arg{i}"
+            while not a.spelling and pname in taken:
+                pname += "_"
+            taken.add(pname)
             d = res.resolve(a.type, f"task '{name}' parameter '{pname}'", errors)
             params.append({"name": pname, "spelling": a.type.spelling, "type": d})
         ret = res.resolve_return(c.result_type, f"task '{name}' return value", errors)
@@ -381,6 +452,7 @@ def _analyze_tu(tu, path, stubbed, stub_dir):
         typed = ret is not None and all(p["type"] for p in params)
         tasks.append({
             "name": name,
+            "qualified": scope + name,
             "return_type": c.result_type.spelling,
             "params": ", ".join(f"{p['spelling']} {p['name']}" for p in params),
             "pointer_params": any(a.type.kind in (TK.POINTER, TK.LVALUEREFERENCE,
@@ -397,9 +469,9 @@ def _analyze_tu(tu, path, stubbed, stub_dir):
             "warnings": warnings,
         })
         if Path(c.location.file.name).resolve() == Path(path).resolve():
-            insert_line = max(insert_line, c.extent.end.line)
+            insert_line = max(insert_line, last_line)
 
-    diagnostics = []
+    diagnostics = outside
     for d in tu.diagnostics:
         if d.severity < ci.Diagnostic.Error:
             continue

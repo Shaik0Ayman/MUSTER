@@ -6,7 +6,7 @@ import copy
 
 import pytest
 
-from conftest import FIRMWARE_SRC, ROOT, host_cxx
+from conftest import FIRMWARE_SRC, ROOT, host_cxx, no_host_cxx
 from muster_cli import pipeline as P
 from muster_cli.analyze import analyze_file
 from muster_cli.validate import validate
@@ -219,7 +219,7 @@ def test_generated_module_glue_runs_on_host(tmp_path):
     from test_codegen import ARDUINO_STUB
     cxx = host_cxx()
     if cxx is None:
-        pytest.skip("no host C++ compiler (set MUSTER_HOST_CXX, or MUSTER_HOST_CXX=wsl)")
+        no_host_cxx()
     (tmp_path / "boards.yaml").write_text(
         "boards:\n  - id: lead\n    type: esp32-s3-devkitc-1\n")
     sk = tmp_path / "sk"

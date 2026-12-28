@@ -85,7 +85,9 @@ Header (3 bytes): `type u8, src u8, dst u8`.
   `modules` = flashed on that board; `want` = the full set the lead wants it to
   run; `running` = what it runs now; `refused` = modules it declined to start.
 - `args` is at most `MUSTER_MAX_MSG - 6` bytes, `ret` at most `MUSTER_MAX_MSG - 5`.
-  A result that does not fit is sent as `status = ERR` with no data.
+  A result that does not fit is sent as `status = ERR` with no data. A receiver
+  whose own `MUSTER_MAX_MSG` is smaller than a single-frame message treats an
+  oversized result as `ERR`, and a lead answers an oversized `CALL` with `ERR`.
 
 ## Flows
 
@@ -97,7 +99,13 @@ Header (3 bytes): `type u8, src u8, dst u8`.
 - otherwise records the node's capabilities, `ACK ok=1`, event `JOINED` if new.
 
 A worker clears its duplicate cache whenever it (re)joins: call IDs restart
-with a new lead.
+with a new lead. The lead likewise forgets a node's cached answers and pending
+calls when it accepts its `JOIN`: the board may have rebooted and be counting
+call IDs from 0 again.
+
+`JOIN`s (and anything else) from the reserved IDs `0xFE` and `0xFF` are ignored.
+A `JOIN` whose `uid` differs from the live holder of that ID does not count as
+hearing that holder.
 
 **ID from a chip number.** A worker that uses `muster_set_uid()` takes node ID
 `1 + CRC-16(uid[4] ‖ salt) % 199` (IDs 1..199; 0 is the lead, 200..253 are left
@@ -167,7 +175,8 @@ ignored.
 **Duplicate suppression.** A worker caches the last `MUSTER_DEDUPE` calls it
 ran, keyed by `(sender, call_id, task, CRC-16 of args)`. A `CALL` matching an
 entry is answered with the cached status and result and the task is **not**
-run again. The lead keeps the same cache for results it relayed to workers.
+run again. Entries expire `MUSTER_CALL_DEADLINE_MS` after the task finished: by
+then no resend can arrive, and the 8-bit `call_id` may have come round again. The lead keeps the same cache for results it relayed to workers.
 Guarantee: a resend to the same board runs the task once. A call moved to a
 *different* board (because the first went silent, e.g. stuck in a long task)
 can still run twice: execution is at-least-once across boards.

@@ -40,7 +40,7 @@ static float    rate_cps = 0;
 
 struct LogLine { uint32_t t; char s[56]; };
 static LogLine  logbuf[TRIO_LOG];
-static uint8_t  log_n = 0;
+static uint32_t log_n = 0;    // lines ever logged (8 bits would empty the log every 256)
 
 static void say(const char *fmt, ...) {
     LogLine &l = logbuf[log_n % TRIO_LOG];
@@ -76,7 +76,7 @@ static void on_event(uint8_t ev, uint8_t a, uint8_t b, void *) {
 
 static void take_result(const uint8_t *buf, uint16_t n) {
     trio_result r;
-    if (trio_get_result(buf, n, &r) != 0) return;
+    if (trio_get_result(buf, n, &r) != 0 || !isfinite(r.value)) return;   // NaN is not valid JSON
     Board *bd = board_for(r.uid);
     if (!bd) return;
     bd->node = r.node;
@@ -135,7 +135,7 @@ static void serve_state(void) {
             nd ? nd->inflight : 0, nd ? (unsigned long)nd->queued : 0UL);
     }
     JS_APPEND("],\"log\":[");
-    uint8_t shown = log_n < TRIO_LOG ? log_n : TRIO_LOG;
+    uint8_t shown = log_n < TRIO_LOG ? (uint8_t)log_n : TRIO_LOG;
     for (uint8_t k = 0; k < shown; k++) {                      // oldest first
         const LogLine &l = logbuf[(log_n - shown + k) % TRIO_LOG];
         JS_APPEND("%s{\"t\":%lu,\"m\":\"%s\"}", k ? "," : "",

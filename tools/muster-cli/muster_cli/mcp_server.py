@@ -194,20 +194,33 @@ def tool_list():
             for name, _fn, desc, props, req, ann in TOOLS]
 
 
+ARG_TYPES = {"string": (str, "a string"), "boolean": (bool, "true or false"),
+             "array": (list, "a list of strings"), "object": ((dict, str), "an object")}
+
+
+def _bad_arguments(props, args):
+    for key, value in args.items():
+        kind, what = ARG_TYPES.get(props.get(key, {}).get("type"), (object, ""))
+        if not isinstance(value, kind) or (kind is list and not all(isinstance(v, str) for v in value)):
+            yield f"'{key}' must be {what}"
+
+
 def call_tool(name, args):
     """Run one tool. Problems the caller can fix come back as isError results."""
     if name not in HANDLERS:
         return {"content": [{"type": "text", "text": f"unknown tool '{name}'"}], "isError": True}
     spec = next(t for t in TOOLS if t[0] == name)
-    missing = [k for k in spec[4] if k not in (args or {})]
-    if missing:
-        return {"content": [{"type": "text", "text": f"missing argument(s): {', '.join(missing)}"}],
-                "isError": True}
+    args = {k: v for k, v in (args or {}).items() if v is not None}
+    missing = [k for k in spec[4] if k not in args]
+    bad = [f"missing argument(s): {', '.join(missing)}"] if missing else \
+        list(_bad_arguments(spec[3], args))
+    if bad:
+        return {"content": [{"type": "text", "text": "; ".join(bad)}], "isError": True}
     try:
         with contextlib.redirect_stdout(sys.stderr):     # keep stdout for protocol only
-            result = HANDLERS[name](args or {})
+            result = HANDLERS[name](args)
         text, is_error = json.dumps(result, indent=2), False
-    except (P.MusterError, ValueError, KeyError, TypeError) as e:
+    except (P.MusterError, OSError, ValueError, KeyError, TypeError) as e:
         text, is_error, result = f"{type(e).__name__}: {e}", True, None
     except Exception as e:                               # a bug: report, keep serving
         traceback.print_exc(file=sys.stderr)
@@ -226,11 +239,18 @@ class Server:
         """One JSON-RPC message in, one response (or None for notifications) out."""
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
             return _error(None, -32600, "invalid request")
-        mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
-        if method is None:                               # a response to us: ignore
+        mid, method, params = msg.get("id"), msg.get("method"), msg.get("params")
+        if isinstance(mid, bool) or not isinstance(mid, (str, int, float, type(None))):
+            return _error(None, -32600, "invalid request: id must be a string or a number")
+        if method is None and ("result" in msg or "error" in msg):      # a response to us: ignore
             return None
+        if not isinstance(method, str):
+            return _error(mid, -32600, "invalid request: no method")
         if "id" not in msg:                              # notification
             return None
+        params = {} if params is None else params
+        if not isinstance(params, dict):
+            return _error(mid, -32602, "params must be an object")
         if method == "initialize":
             asked = params.get("protocolVersion")
             self.version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
@@ -245,7 +265,9 @@ class Server:
         if method == "tools/call":
             if not isinstance(params.get("name"), str):
                 return _error(mid, -32602, "tools/call needs a tool name")
-            res = call_tool(params["name"], params.get("arguments") or {})
+            if not isinstance(params.get("arguments"), (dict, type(None))):
+                return _error(mid, -32602, "arguments must be an object")
+            res = call_tool(params["name"], params.get("arguments"))
             if self.version < "2025-06-18":
                 res.pop("structuredContent", None)
             return _result(mid, res)
@@ -271,14 +293,16 @@ def serve(stdin=None, stdout=None):
             continue
         try:
             msg = json.loads(line)
-        except ValueError:
-            replies = [_error(None, -32700, "parse error")]
+        except (ValueError, RecursionError):
+            reply = _error(None, -32700, "parse error")
         else:
-            batch = msg if isinstance(msg, list) else [msg]
-            replies = [r for r in (server.handle(m) for m in batch) if r is not None]
-        for r in replies:
-            stdout.write(json.dumps(r, separators=(",", ":")).encode("utf-8") + b"\n")
-        stdout.flush()
+            if isinstance(msg, list) and msg:            # a batch gets one array back
+                reply = [r for r in map(server.handle, msg) if r is not None]
+            else:
+                reply = server.handle(msg)
+        if reply:
+            stdout.write(json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n")
+            stdout.flush()
 
 
 if __name__ == "__main__":

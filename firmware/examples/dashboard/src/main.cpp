@@ -65,7 +65,7 @@ void loop() {
 
     for (auto &h : slot) {                 // keep a few calls in flight so placement has a choice
         if (h >= 0 && muster_result(&M, h, out, sizeof out, &n) != MUSTER_PENDING) h = -1;
-        if (h < 0) {
+        if (h < 0 && muster_alive_count(&M) > 1) {   // no workers: don't log a failed call every pass
             uint8_t a[4];
             muster_wbuf w;
             muster_w_init(&w, a, sizeof a);

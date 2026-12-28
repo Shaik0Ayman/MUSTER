@@ -8,8 +8,8 @@ shows what the page looks like, not how the boards behave.
 
     python3 tools/trio_mock.py            # then open http://localhost:8080/
 """
-import json, math, re, sys, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import json, math, re, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HTML = re.search(r'R"TRIOHTML\((.*)\)TRIOHTML"',
@@ -21,6 +21,7 @@ BOARDS = [  # name, lead, node, uid, chip, cpu, heap, base busy us
     ("Worker B", 0, 142, "3C71B9E8", 1, 240, 229000, 790),
 ]
 state = {"ok": 0, "calls": [0, 0, 0], "tasks": [0, 0, 0], "last": [0, 0, 0], "log": [], "b_up": True}
+lock = threading.Lock()  # requests run in threads: browsers hold idle connections open
 
 
 def say(t, m):
@@ -63,7 +64,8 @@ def snapshot():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/state":
-            body, ctype = json.dumps(snapshot()).encode(), "application/json"
+            with lock:
+                body, ctype = json.dumps(snapshot()).encode(), "application/json"
         elif self.path == "/":
             body, ctype = HTML.encode(), "text/html; charset=utf-8"
         else:
@@ -83,4 +85,4 @@ if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
     say(0, "worker joined: node 87"); say(0.2, "worker joined: node 142")
     print(f"trio dashboard preview (simulated data): http://localhost:{port}/")
-    HTTPServer(("0.0.0.0", port), H).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()

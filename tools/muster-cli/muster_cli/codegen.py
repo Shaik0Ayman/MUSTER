@@ -31,7 +31,17 @@ RESERVED = {
     "call_async", "result", "cancel", "alive_count", "node_by_id", "crc16", "w_init",
     "r_init", "setup", "loop", "rt", "can", "link", "set_uid", "register_module",
     "set_module", "module_want", "module_report", "mod", "modules",
+    # the rest of the runtime's names, its CAN links' and the generated glue's
+    "t", "done", "event_fn", "mcp", "mcp2515_begin", "mcp_ctx", "mcp_state", "millis_",
+    "mod_refused_", "mod_running_", "modules_step_", "gen_external_link", "node", "pending",
+    "rbuf", "route", "rx", "set_micros", "task_fn", "tel", "tel_event", "tel_link", "tel_node",
+    "telemetry_frame", "twai_begin", "wbuf",
 } | {f"{d}_{s}" for d in ("put", "get") for s in ("u8", "u16", "u32", "i8", "i16", "i32", "f32")}
+
+
+def stub_names(name):
+    """The muster_* functions generated for one task."""
+    return [f"muster_{name}", f"muster_{name}_async", f"muster_{name}_result", f"muster_tr_{name}"]
 
 
 def task_id_macro(name):
@@ -63,7 +73,7 @@ def _trampoline(t):
         out.append(f"    {wt.spell(p['type'])} {p['name']}{{}};")
         out += _indent(wt.get_lines(p["type"], p["name"], "&mg_r"))
     out.append("    if (mg_r.err || mg_r.n != mg_len) return -1;   /* wrong size: not our caller */")
-    call = f"{name}({', '.join(p['name'] for p in t['param_list'])})"
+    call = f"{t.get('qualified', name)}({', '.join(p['name'] for p in t['param_list'])})"
     out.append("    muster_w_init(&mg_w, mg_ret, mg_cap);")
     if ret["kind"] == "void":
         out.append(f"    {call};")
@@ -132,7 +142,7 @@ def _modules_step(modules):
            "    const uint8_t mg_want = (uint8_t)(muster_module_want(&muster_rt) & MUSTER_MODULE_MASK);",
            "    (void)mg_want;"]
     for i, m in enumerate(modules):
-        n, bit = m["name"], f"(1u << {i})"
+        n, bit = m.get("qualified", m["name"]), f"(1u << {i})"
         out += [f"#if (MUSTER_MODULE_MASK & {bit})",
                 f"    if ((muster_mod_running_ & {bit}) && !(mg_want & {bit})) {{",
                 f"        {n}(MUSTER_MOD_STOP);",

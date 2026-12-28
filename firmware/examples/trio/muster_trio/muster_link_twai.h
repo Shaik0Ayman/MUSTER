@@ -22,6 +22,17 @@
 #endif
 #define MUSTER_CAN_MASK 0x1FFFFF00ul
 
+/* A controller that sees too many errors goes bus-off and stays off until it
+ * is told to recover; it then stops and must be started again. Called once per
+ * poll. NOT YET VERIFIED ON HARDWARE. */
+static void mtwai_recover(void)
+{
+    twai_status_info_t s;
+    if (twai_get_status_info(&s) != ESP_OK) return;
+    if (s.state == TWAI_STATE_BUS_OFF) twai_initiate_recovery();
+    else if (s.state == TWAI_STATE_STOPPED) twai_start();
+}
+
 static int mtwai_send(muster_link *l, uint8_t dst, const uint8_t *f, uint16_t len)
 {
     twai_message_t msg;
@@ -41,11 +52,13 @@ static uint16_t mtwai_recv(muster_link *l, uint8_t *src, uint8_t *f, uint16_t ca
     (void)l;
     while (twai_receive(&msg, 0) == ESP_OK) {
         if (!msg.extd || (msg.identifier & MUSTER_CAN_MASK) != MUSTER_CAN_BASE) continue;
+        if (msg.rtr || msg.data_length_code > sizeof msg.data) continue;  /* no data; DLC 9..15 */
         if (msg.data_length_code > cap) continue;
         *src = (uint8_t)(msg.identifier & 0xFFu);
         memcpy(f, msg.data, msg.data_length_code);
         return msg.data_length_code;
     }
+    mtwai_recover();
     return 0;
 }
 

@@ -50,7 +50,7 @@ int main(void)
 
     printf("1. queues and master/slave logic\n");
     {
-        mspi_frame q[MSPI_TXQ]; uint8_t head = 0, count = 0, d[3] = {1, 2, 3};
+        mspi_frame q[MSPI_TXQ]; uint8_t head = 0, count = 0, d[MSPI_TXQ] = {1, 2, 3, 4};
         for (i = 0; i < (int)MSPI_TXQ; i++) mspi_q_push(q, MSPI_TXQ, head, &count, d, (uint8_t)(i + 1));
         CHECK(mspi_q_push(q, MSPI_TXQ, head, &count, d, 1) == -1, "queue refuses a push when full");
         mspi_q_pop(MSPI_TXQ, &head, &count);
@@ -58,7 +58,9 @@ int main(void)
         CHECK(count == MSPI_TXQ && q[head].len == 2 && q[(head + MSPI_TXQ - 1) % MSPI_TXQ].len == 3,
               "queue is FIFO and wraps");
     }
+    memset(&ml, 0xA5, sizeof ml);                 /* a link on the stack holds garbage */
     mspi_init(&ml, &mc, 1, 1, 4000, now_ms);
+    CHECK(ml.set_id == 0, "mspi_init leaves no stale set_id for the core to call");
     mspi_init(&sl, &sc, 0, 0, 4000, now_ms);
     mspi_wire_connect(&wire, &mc, &sc);
     {

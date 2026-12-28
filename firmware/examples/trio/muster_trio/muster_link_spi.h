@@ -216,6 +216,7 @@ static inline void mspi_init(muster_link *l, mspi_ctx *c, uint8_t peer, int is_m
     mspi_slave_load(c);
     l->mtu = MSPI_MAX_PAYLOAD; l->kbps = kbps;
     l->send = mspi_send; l->recv = mspi_recv; l->ctx = c;
+    l->set_id = 0;                            /* point to point: no ID on the wire */
 }
 
 /* ------------------------------------------- in-memory wire (host tests) */
@@ -351,6 +352,8 @@ static inline void mspi_esp32_slave_service(mspi_ctx *c)
     if (!h->queued) {
         memcpy(h->tx, c->slave_pkt, MSPI_PKT);
         memset(&h->t, 0, sizeof h->t);
+        h->rx[0] = 0; /* a CS glitch ends a transaction with nothing received:
+                       * the previous packet must not be taken a second time */
         h->t.length = MSPI_PKT * 8u; h->t.tx_buffer = h->tx; h->t.rx_buffer = h->rx;
         if (spi_slave_queue_trans(h->host, &h->t, 0) == ESP_OK) h->queued = 1;
     }
