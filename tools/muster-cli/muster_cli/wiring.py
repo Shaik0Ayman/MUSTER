@@ -46,18 +46,24 @@ def _mcp2515_can(b, i, conn, cables, links, db):
 
 def build_wiring(inventory, db, out_dir, warnings=()):
     conn, cables, links, transceivers = {}, {}, [], []
-    for i, b in enumerate(inventory, start=1):
+    ids, tag = {b["id"] for b in inventory}, ""       # keep our part names off board IDs
+    while any({f"T{i}{tag}", f"L{i}{tag}", f"CAN{i}{tag}"} & ids for i in range(1, len(inventory) + 2)) \
+            or {f"R_A{tag}", f"R_B{tag}"} & ids:
+        tag += "_"
+    r_a, r_b = f"R_A{tag}", f"R_B{tag}"
+    for n, b in enumerate(inventory, start=1):
+        i = f"{n}{tag}"
         if b["spec"]["can"]["native"]:
             transceivers.append(_esp32_can(b, i, conn, cables, links, db))
         else:
             transceivers.append(_mcp2515_can(b, i, conn, cables, links, db))
 
     # CAN bus: daisy-chain transceivers, 120 ohm termination at both physical ends
-    conn["R_A"] = {"type": "120 Ω termination", "subtype": "bus end A", "pinlabels": ["CANH", "CANL"]}
-    conn["R_B"] = {"type": "120 Ω termination", "subtype": "bus end B", "pinlabels": ["CANH", "CANL"]}
-    chain = ["R_A"] + transceivers + ["R_B"]
+    conn[r_a] = {"type": "120 Ω termination", "subtype": "bus end A", "pinlabels": ["CANH", "CANL"]}
+    conn[r_b] = {"type": "120 Ω termination", "subtype": "bus end B", "pinlabels": ["CANH", "CANL"]}
+    chain = [r_a] + transceivers + [r_b]
     for k in range(len(chain) - 1):
-        w = f"CAN{k + 1}"
+        w = f"CAN{k + 1}{tag}"
         cables[w] = {"wirecount": 2, "colors": ["OG", "WH"], "gauge": "twisted pair",
                      "category": "bundle"}
         links.append([{chain[k]: ["CANH", "CANL"]}, {w: [1, 2]}, {chain[k + 1]: ["CANH", "CANL"]}])

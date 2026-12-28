@@ -6,7 +6,7 @@ import urllib.request
 
 import pytest
 
-from conftest import FIRMWARE_SRC, host_cxx
+from conftest import FIRMWARE_SRC, host_cxx, no_host_cxx
 from muster_cli import telemetry as T
 from muster_cli.cli import main
 
@@ -50,7 +50,7 @@ def test_frame_written_by_the_c_runtime_decodes(tmp_path):
     """The real encoder: firmware/test/test_telemetry.c built on the host writes one frame."""
     run = host_cxx()
     if run is None:
-        pytest.skip("no host C++ compiler (set MUSTER_HOST_CXX, or MUSTER_HOST_CXX=wsl)")
+        no_host_cxx()
     src = tmp_path / "tel.cpp"                   # built as C++, as Arduino builds it
     src.write_bytes((FIRMWARE_TEST / "test_telemetry.c").read_bytes())
     r = run(tmp_path, ["c++", "-std=c++11", "-O1", "-I", str(FIRMWARE_SRC), "-I", str(FIRMWARE_TEST),

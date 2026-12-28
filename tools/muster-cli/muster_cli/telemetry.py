@@ -112,21 +112,27 @@ class FrameScanner:
 
     def __init__(self):
         self.buf = bytearray()
+        self.text = bytearray()            # what the last feed() found between frames
         self.bad = 0
+
+    def _skip(self, n):
+        self.text += self.buf[:n]
+        del self.buf[:n]
 
     def feed(self, data):
         self.buf += data
+        self.text.clear()
         while True:
             i = self.buf.find(MAGIC)
             if i < 0:
-                del self.buf[:-1]          # keep a trailing 'M'
+                self._skip(len(self.buf) - self.buf.endswith(b"M"))    # it may start a frame
                 return
-            del self.buf[:i]
+            self._skip(i)
             if len(self.buf) < 5:
                 return
             plen = self.buf[3] | self.buf[4] << 8
             if self.buf[2] != VERSION or plen + 7 > self.MAX:
-                del self.buf[:2]
+                self._skip(2)
                 continue
             if len(self.buf) < plen + 7:
                 return
@@ -136,7 +142,7 @@ class FrameScanner:
                 del self.buf[:plen + 7]
             except FrameError:
                 self.bad += 1
-                del self.buf[:2]           # text that happened to contain "MT": resync
+                self._skip(2)              # text that happened to contain "MT": resync
 
 
 class DemoCluster:

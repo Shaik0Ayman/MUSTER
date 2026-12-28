@@ -53,11 +53,15 @@ def cmd_plan(args):
     _print_tasks(analysis, args.source)
     if args.plan:
         try:
-            plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+            plan = json.loads(Path(args.plan).read_text(encoding="utf-8-sig"))
         except OSError as e:
             raise P.MusterError(f"cannot read plan file {args.plan}: {e.strerror or e}")
         except json.JSONDecodeError as e:
             raise P.MusterError(f"plan file {args.plan} is not valid JSON: {e}")
+        except UnicodeDecodeError:
+            raise P.MusterError(f"plan file {args.plan} is not UTF-8 text; save it as UTF-8")
+        if not isinstance(plan, dict):
+            raise P.MusterError(f"plan file {args.plan} must hold a JSON object")
         plan["source"] = f"file:{args.plan}"         # who submitted it, not who drafted it
         print(f"[2/4] plan from {args.plan}")
     else:
@@ -186,7 +190,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         args.fn(args)
-    except P.MusterError as e:
+    except (P.MusterError, OSError) as e:
         sys.exit(f"muster: {e}")
 
 

@@ -7,7 +7,8 @@ Errors block generation. Warnings ship with the plan and show up in the
 terminal report, the MCP result and the wiring notes.
 """
 from . import images as _images
-from .codegen import RESERVED
+from . import wiretypes as wt
+from .codegen import RESERVED, module_id_macro, stub_names, task_id_macro
 
 MAX_MODULES = 8        # MUSTER_MAX_MODULES: the module mask is 8 bits
 
@@ -19,6 +20,7 @@ def _plan_shape(plan, errors):
         return False
     if not isinstance(plan.get("lead"), str):
         errors.append("plan 'lead' must be a board ID (string)")
+        return False
     items = plan.get("assignments")
     if not isinstance(items, list):
         errors.append("plan 'assignments' must be a list of {task, boards}")
@@ -32,6 +34,20 @@ def _plan_shape(plan, errors):
     return True
 
 
+def _name_clashes(analysis, errors):
+    """Different names in the sketch that become one name in the generated code."""
+    made = {}
+    for kind, items, names in (
+            ("module", analysis.get("modules", []), lambda n: [module_id_macro(n)]),
+            ("task", analysis["tasks"], lambda n: [task_id_macro(n)] + stub_names(n))):
+        for name in dict.fromkeys(x["name"] for x in items):
+            for g in names(name):
+                if g in made:
+                    errors.append(f"{kind}s '{made[g]}' and '{name}' both generate {g}; "
+                                  f"rename one")
+                made.setdefault(g, name)
+
+
 def _source_checks(analysis, errors, warnings):
     """Problems in the program itself; no placement can fix these."""
     if not analysis["tasks"] and not analysis.get("modules"):
@@ -43,13 +59,21 @@ def _source_checks(analysis, errors, warnings):
         warnings += m.get("warnings", [])
         if m["name"] in RESERVED:
             errors.append(f"module '{m['name']}' clashes with a generated name; rename it")
+    _name_clashes(analysis, errors)
     for t in analysis["tasks"]:
         errors += t.get("errors", [])
         warnings += t.get("warnings", [])
         if t["name"] in RESERVED or t["name"].startswith("tr_"):
             errors.append(f"task '{t['name']}' clashes with the generated muster_{t['name']}(); "
                           f"rename it")
+        structs = []
+        for d in [p["type"] for p in t.get("param_list", [])] + [t.get("returns")]:
+            if d:
+                wt.structs_used(d, analysis["types"], structs)
         for p in t.get("param_list", []):
+            if p["name"] == t["name"] or p["name"].startswith("muster_") or p["name"] in structs:
+                errors.append(f"task '{t['name']}' parameter '{p['name']}' hides a name the "
+                              f"generated code uses; rename it")
             if p["name"].startswith("mg_"):
                 errors.append(f"task '{t['name']}' parameter '{p['name']}': the mg_ prefix is "
                               f"reserved for generated code; rename it")
@@ -159,6 +183,17 @@ def validate(plan, analysis, inventory):
     elif len(boards) > rt[lead]["max_nodes"]:
         errors.append(f"lead '{lead}' tracks at most {rt[lead]['max_nodes']} boards "
                       f"(MUSTER_MAX_NODES) but the inventory has {len(boards)}")
+    if lead in boards:
+        if analysis.get("modules") and rt[lead].get("max_modules", 0) < 1:
+            errors.append(f"lead '{lead}' cannot assign modules: {boards[lead]['spec']['name']} "
+                          f"has no room for the module bookkeeping, so none would ever start")
+        envs = {}
+        for img in _images.images(inventory, lead):
+            envs.setdefault(img["env"].lower(), []).append(img["boards"][0]["id"])
+        for env, ids in envs.items():
+            if len(ids) > 1:
+                errors.append(f"boards {', '.join(repr(i) for i in ids)} would share the PlatformIO "
+                              f"env '{env}'; rename one")
 
     seen = set()
     for a in plan["assignments"]:
@@ -227,7 +262,7 @@ def validate(plan, analysis, inventory):
     if len(volts) > 1:
         warnings.append("mixed logic levels in the system "
                         f"({', '.join(str(v) + ' V' for v in sorted(volts))}). CAN is safe because "
-                        "each transceiver isolates logic levels, but any direct SPI accelerator "
+                        "each transceiver handles its own logic level, but any direct SPI accelerator "
                         "link between boards of different voltage NEEDS a level shifter.")
 
     return errors, warnings

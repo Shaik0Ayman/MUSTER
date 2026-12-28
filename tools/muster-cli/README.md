@@ -66,12 +66,12 @@ lead-assigned modules).
 ## Tests
 
 ```bash
-pytest                       # 83 tests: analyser, validator, codegen + host round trip, MCP, CLI
+pytest                       # analyser, validator, codegen + host round trip, MCP, CLI
 MUSTER_PIO_TEST=1 pytest     # also compile generated projects for real boards
 ```
 
-On Windows, run Python natively and set `MUSTER_HOST_CXX=wsl` so the host round trip
-compiles inside WSL.
+The host round trip needs a C++ compiler: `g++` or `clang++` on PATH, or, on Windows,
+`MUSTER_HOST_CXX=wsl` to compile inside WSL. Without one those tests skip (in CI they fail).
 
 ## Use from an AI assistant
 

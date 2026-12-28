@@ -15,6 +15,7 @@ make() validates again itself: a plan reaches code generation only through
 the validator, however it got here (hard rule 8).
 """
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -53,20 +54,41 @@ def boards():
     return out
 
 
+def _read(path):
+    try:
+        return Path(path).read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise MusterError(f"{path} is not UTF-8 text ({e.reason} at byte {e.start}); "
+                          f"save it as UTF-8")
+
+
 def load_inventory(path, db=None):
     db = db or load_db()
     p = Path(path)
     if not p.is_file():
         raise MusterError(f"boards file not found: {path}")
-    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    if not isinstance(raw.get("boards"), list) or not raw["boards"]:
+    try:
+        raw = yaml.safe_load(_read(p)) or {}
+    except yaml.YAMLError as e:
+        raise MusterError(f"{path} is not valid YAML: {e}")
+    if not isinstance(raw, dict) or not isinstance(raw.get("boards"), list) or not raw["boards"]:
         raise MusterError(f"{path}: expected a 'boards:' list of {{id, type, port}}")
     inv = []
-    shared = bool(raw.get("shared_images"))      # one image per board type; see images.py
+    shared = raw.get("shared_images") or False   # one image per board type; see images.py
+    if not isinstance(shared, bool):
+        raise MusterError(f"{path}: shared_images must be true or false, not {shared!r}")
     for entry in raw["boards"]:
         if not isinstance(entry, dict) or "id" not in entry or "type" not in entry:
             raise MusterError(f"{path}: every board needs an 'id' and a 'type'")
-        if entry["type"] not in db["boards"]:
+        # Both end up in platformio.ini, the ID also as an env name.
+        if not isinstance(entry["id"], str) or not re.fullmatch(r"[A-Za-z0-9_-]+", entry["id"]):
+            raise MusterError(f"{path}: board 'id' {entry['id']!r} must be text made of letters, "
+                              f"digits, '_' and '-' (quote it if it is a number)")
+        port = entry.get("port")
+        if port is not None and (not isinstance(port, str) or not port.isprintable()):
+            raise MusterError(f"{path}: board '{entry['id']}': 'port' must be text like COM5 or "
+                              f"/dev/ttyUSB0, not {port!r}")
+        if not isinstance(entry["type"], str) or entry["type"] not in db["boards"]:
             raise MusterError(
                 f"unknown board type '{entry['type']}'. Known: {', '.join(db['boards'])}. "
                 f"Add it to the board database first; muster never guesses pinouts.")
@@ -78,6 +100,7 @@ def analyse(source):
     p = Path(source)
     if not p.is_file():
         raise MusterError(f"source file not found: {source}")
+    _read(p)
     try:
         return _analyze.analyze_file(p)
     except _analyze.AnalysisError as e:
@@ -100,6 +123,10 @@ def make(plan, boards_path, source, out_dir, wiring=True):
     analysis, inventory = analyse(source), load_inventory(boards_path, db)
     errors, warnings = validate(plan, analysis, inventory)
     out = Path(out_dir)
+    try:
+        _pio.check_output(source, out)
+    except _pio.GenerationError as e:
+        raise MusterError(str(e))
     out.mkdir(parents=True, exist_ok=True)
     record = {k: v for k, v in plan.items() if k != "validation"} if isinstance(plan, dict) else plan
     if isinstance(record, dict):
@@ -127,8 +154,13 @@ def _saved_plan(out_dir):
     p = Path(out_dir) / "plan.json"
     if not p.is_file():
         raise MusterError(f"{p} not found: run plan/generate first")
-    plan = json.loads(p.read_text(encoding="utf-8"))
-    if plan.get("validation", {}).get("errors"):
+    try:
+        plan = json.loads(_read(p))
+    except ValueError as e:
+        raise MusterError(f"{p} is not valid JSON: {e}")
+    if not isinstance(plan, dict) or not isinstance(plan.get("lead"), str):
+        raise MusterError(f"{p} is not a plan; generate again")
+    if (plan.get("validation") or {}).get("errors"):
         raise MusterError(f"{p} failed validation; fix it and generate again")
     return plan
 
@@ -143,8 +175,10 @@ def build(out_dir, envs=None):
 
 
 def upload(boards_path, out_dir, dry_run=True):
-    plan = _saved_plan(out_dir)
+    plan, inventory = _saved_plan(out_dir), load_inventory(boards_path)
+    if plan["lead"] not in [b["id"] for b in inventory]:
+        raise MusterError(f"the project's lead '{plan['lead']}' is not in {boards_path}: generate again")
     try:
-        return _pio.deploy(load_inventory(boards_path), out_dir, plan["lead"], dry_run=dry_run)
+        return _pio.deploy(inventory, out_dir, plan["lead"], dry_run=dry_run)
     except _pio.GenerationError as e:
         raise MusterError(str(e))

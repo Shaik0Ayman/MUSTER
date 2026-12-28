@@ -11,15 +11,19 @@ Sources: --serial PORT (needs pyserial), --replay FILE (raw bytes captured from
 the port), or --demo (a simulated cluster, to try the page with no hardware).
 Stdlib only, apart from pyserial for --serial.
 """
+import ipaddress
+import os
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import telemetry as T
 
 PAGE = Path(__file__).parent / "dash" / "index.html"
+RECONNECT_S = 1.0        # between attempts to reopen a serial port that dropped out
 
 
 class Latest:
@@ -55,7 +59,7 @@ def _pump(stream_read, latest, log, stop):
             latest.put(T.encode(snap))    # re-encode = a canonical, verified frame
         latest.bad = scan.bad
         if log:
-            text = bytes(b for b in data if b in (9, 10, 13) or 32 <= b < 127)
+            text = bytes(b for b in scan.text if b in (9, 10, 13) or 32 <= b < 127)
             if text.strip():
                 log.write(text.decode("ascii", "replace"))
                 log.flush()
@@ -71,12 +75,30 @@ def serial_source(port, baud, latest, log, stop):
         ser = serial.Serial(port, baud, timeout=0.2)
     except (OSError, serial.SerialException) as e:
         raise SystemExit(f"muster dash: cannot open {port}: {e}") from None
-    threading.Thread(target=_pump, args=(lambda: ser.read(4096), latest, log, stop),
-                     daemon=True).start()
+    label = latest.label
+
+    def read():
+        nonlocal ser
+        try:
+            if ser is None:
+                ser = serial.Serial(port, baud, timeout=0.2)
+                latest.label = label
+            return ser.read(4096)
+        except (OSError, serial.SerialException):     # unplugged, or the board reset its USB
+            if ser is not None:
+                ser.close()
+                ser = None
+            latest.label = f"{label} - port lost, retrying"
+            stop.wait(RECONNECT_S)
+            return b""
+    threading.Thread(target=_pump, args=(read, latest, log, stop), daemon=True).start()
 
 
 def replay_source(path, latest, stop, rate_hz=4):
-    data = Path(path).read_bytes()
+    try:
+        data = Path(path).read_bytes()
+    except OSError as e:
+        raise SystemExit(f"muster dash: cannot read {path}: {e.strerror or e}") from None
     chunks = [data[i:i + 256] for i in range(0, len(data), 256)]
 
     def read():
@@ -101,6 +123,20 @@ def demo_source(latest, stop, period=0.25):
     threading.Thread(target=run, daemon=True).start()
 
 
+def _is_loopback(host):
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class DashServer(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets a second server share a port that is in use.
+    allow_reuse_address = os.name != "nt"
+
+
 def make_handler(latest):
     page = PAGE.read_bytes()
 
@@ -112,13 +148,27 @@ def make_handler(latest):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Muster-Source", latest.label)
+            label = "".join(c if c.isprintable() else " " for c in latest.label)
+            self.send_header("X-Muster-Source", label.encode("latin-1", "replace").decode("latin-1"))
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
+        def _host_ok(self):
+            """A loopback-only server answers loopback names only: otherwise any web
+            page could read it by pointing its own domain at 127.0.0.1."""
+            if not _is_loopback(self.server.server_address[0]):
+                return True
+            try:
+                return _is_loopback(urlsplit("//" + self.headers.get("Host", "localhost")).hostname)
+            except ValueError:
+                return False
+
         def do_GET(self):
             path = self.path.split("?")[0]
+            if not self._host_ok():
+                self._send(403, b"unknown host name; use http://localhost", "text/plain")
+                return
             if path in ("/", "/index.html"):
                 self._send(200, page, "text/html; charset=utf-8")
             elif path == "/api/frame":
@@ -144,8 +194,8 @@ def serve(args):
         latest = Latest(f"serial {args.serial} @ {args.baud}")
         serial_source(args.serial, args.baud, latest, sys.stdout if args.echo else None, stop)
     try:
-        httpd = ThreadingHTTPServer((args.host, args.port), make_handler(latest))
-    except OSError as e:
+        httpd = DashServer((args.host, args.port), make_handler(latest))
+    except (OSError, OverflowError) as e:             # OverflowError: port > 65535
         stop.set()
         raise SystemExit(f"muster dash: cannot listen on {args.host}:{args.port}: {e} "
                          "(try another --port)") from None

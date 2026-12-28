@@ -58,5 +58,18 @@ def host_cxx():
     exe = want or shutil.which("g++") or shutil.which("clang++")
     if not exe:
         return None
-    return lambda cwd, argv: subprocess.run([exe if a == "c++" else a for a in argv],
-                                            cwd=cwd, capture_output=True, text=True)
+
+    def run_native(cwd, argv):
+        # Windows looks "./prog" up from this process's directory, not cwd.
+        prog = exe if argv[0] == "c++" else str(Path(cwd).resolve() / argv[0])
+        return subprocess.run([prog, *argv[1:]], cwd=cwd, capture_output=True, text=True)
+    return run_native
+
+
+def no_host_cxx():
+    """Skip a test that needs host_cxx(); in CI fail, so the coverage cannot
+    vanish unnoticed."""
+    why = "no host C++ compiler (install g++ or clang++, or set MUSTER_HOST_CXX, e.g. =wsl)"
+    if os.environ.get("CI"):
+        pytest.fail(why)
+    pytest.skip(why)
