@@ -10,8 +10,9 @@ analyser capture). Update the checkboxes as you go.
 - [x] `make -C firmware/test` and `make -C firmware/test cpp` pass locally.
       *(2026-10-05, gcc/g++ 13.3 under WSL Ubuntu 24.04: 7 test binaries,
       101 checks, C99 and C++11.)*
-- [ ] CI (`.github/workflows/ci.yml`) runs host tests, builds all three examples, runs `muster plan --offline`.
-      *(Workflow written; it has not run yet — it runs on the first push.)*
+- [ ] CI (`.github/workflows/ci.yml`) runs host tests, builds every example, runs `muster plan` and `muster build`.
+      *(Workflow written; no job has started yet: on 2026-11-07 GitHub refused
+      them because the account is locked over billing.)*
 - [x] All three examples build with `pio run`.
       *(2026-10-05, PlatformIO with Arduino-ESP32 2.0.17 / Arduino AVR: `worker_nano`,
       `lead_esp32`, `lead_esp32_spi`, `worker_esp32`, `worker_esp32_spi` all SUCCESS.)*

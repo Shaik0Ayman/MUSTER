@@ -43,7 +43,7 @@ just that: the self-test has not been flashed to any of them yet.
 a whole in-memory bus plus three runtimes doesn't fit. On the Uno and Nano that's 2 KB of
 RAM. On the Teensy LC (8 KB) three boards overflowed by 280 bytes. That's the self-test's
 in-memory bus, not Muster itself: a real Nano worker (one runtime, no in-memory bus) uses
-8854 B of flash and 492 B of RAM.
+9158 B of flash and 496 B of RAM.
 
 The 32-bit numbers include each core's Arduino framework, which is most of the flash.
 

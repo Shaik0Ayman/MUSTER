@@ -40,7 +40,7 @@ transceiver's stub to the bus short.
 3. **Common ground.** Every board must share ground. Powering all boards from one
    USB hub does this.
 4. **Logic levels.** CAN itself is safe across 3.3 V and 5 V boards because each
-   transceiver isolates logic levels. A direct SPI link between a 5 V and a 3.3 V
+   transceiver handles its own board's logic level (this is not galvanic isolation). A direct SPI link between a 5 V and a 3.3 V
    board needs a level shifter (and is out of scope for SPI v1 anyway).
 5. **Lone node.** A CAN node with no other node to acknowledge it will retry and
    eventually go error-passive. Bring up two nodes at once.

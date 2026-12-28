@@ -50,6 +50,22 @@ and boards on different protocol versions refuse each other at `JOIN`.
 * GPL-3.0-only license, README, CONTRIBUTING, SECURITY, issue and PR templates.
 
 ### Fixed
+* **Core:** a CALL larger than `MUSTER_MAX_MSG` but small enough for one frame (AVR
+  defaults: 40 and 64 bytes) overflowed the lead's call buffer. It now gets `MUSTER_ERR`.
+* **Core:** wrong or stale answers. A rebooted worker could get the answer to an old call;
+  a wrapped 8-bit call ID could hit an old cache entry or a call still in flight.
+* **Core:** a newcomer with a dead board's ID kept the dead board "alive"; JOINs from the
+  reserved IDs 0xFE/0xFF were accepted; an oversized RESULT was cut but reported OK.
+* **Links:** SPI left `set_id` uninitialised. TWAI now recovers from bus-off, MCP2515 keeps
+  fragments in order, and both survive DLC 9-15 (compiled, **not run on hardware**).
+* **Toolchain:** `--out` pointing at your own project overwrote its `main.cpp` and
+  `platformio.ini`; a missing `#include "../x.h"` created files outside the temp folder;
+  unnamed structs/unions and `extern "C"` tasks were dropped silently; name collisions gave
+  code that didn't compile; bad YAML, plans or MCP messages crashed it. `muster dash`
+  reconnects after a serial drop and rejects foreign host names on loopback.
+* **Dashboards:** unescaped board names and log text, wrong rates and histories after a
+  reset or outage, overlapping polls. Clearer offline/stale/empty states, phone layout,
+  AA contrast, keyboard and touch tooltips.
 * `muster plan` crashed with `UnicodeEncodeError` on a Windows console when a plan was
   rejected (the console's cp1252 can't print the error marks), hiding why it was
   rejected. A missing or malformed `--plan` file now gives a clean error, not a traceback.
@@ -72,16 +88,19 @@ and boards on different protocol versions refuse each other at `JOIN`.
 * `make -C firmware/test` now also runs `guards` (link headers compile with no
   platform, as on an Arduino AVR build) and `check-copies` (the `trio` sketch's
   copies of the headers match `firmware/src/`); `sync-copies` refreshes them.
-* CI builds the `trio` and `trio/node_selftest` examples.
+* CI is configured to build (it has not run yet) the `trio` and `trio/node_selftest` examples.
 * `docs/LINKS.md` (every transport, how to attach it, its limits and status),
   `firmware/examples/README.md`, ESP-NOW and UART notes in `docs/HARDWARE.md`,
   `CODE_OF_CONDUCT.md`.
 
 ### Changed
+* **Stricter `muster plan`:** a task that reaches a global through a helper function is now an
+  error; board IDs may only use letters, digits, `_` and `-`; boards sharing one image need a
+  `port` each before `muster deploy`.
 * **Protocol v3** (incompatible with v2): `JOIN` 14 → 19 bytes, `ACK` gains a `uid`,
   `BEAT` gains `running`/`refused`. See `docs/PROTOCOL.md`.
-* Minimal ATmega328P worker: 8120 → 8854 B flash, 468 → 492 B static RAM.
-* Host tests: 101 → 215 checks in 13 binaries. Toolchain tests: 63 → 83.
+* Minimal ATmega328P worker: 8120 → 9158 B flash, 468 → 496 B static RAM.
+* Host tests: 101 → 234 checks in 14 binaries. Toolchain tests: 63 → 158.
 
 ### Not yet verified
 * The CAN and SPI drivers and everything built on them have **not run on real

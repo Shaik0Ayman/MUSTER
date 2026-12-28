@@ -13,11 +13,11 @@ All of this is optional, and it's off unless you turn it on. Here's what each op
 |---|---|---|
 | Nothing | (default) | nothing: telemetry compiles out (`MUSTER_TELEMETRY 0`) |
 | The dashboard on your PC | `MUSTER_TELEMETRY 1` in the lead's build, then write `muster_telemetry_frame()` to Serial | lead RAM: ~280 B on AVR, ~0.5 KB on ESP32; a few counter updates per message; ~2 KB/s of serial at 4 snapshots/s |
-| The dashboard served by the board itself | the above, plus `muster_dashboard.h` (ESP32 only) | plus ~74 KB flash (WebServer + the page) and ~2 KB RAM |
+| The dashboard served by the board itself | the above, plus `muster_dashboard.h` (ESP32 only) | plus ~82 KB flash (estimate) (WebServer + the page) and ~2 KB RAM |
 
 We measured the cost on the ATmega328P worker build (`make -C firmware/test avr`). With
-telemetry off it's 8854 B of flash and 492 B of RAM, exactly the same as before the feature
-existed. With it on it's 10484 B and 775 B. That's over the 600 B budget we keep for
+telemetry off it was 8854 B of flash and 492 B of RAM, exactly the same as before the feature
+existed (later bug fixes brought that to 9158 B and 496 B). With it on it's 10484 B and 775 B. That's over the 600 B budget we keep for
 workers, which is one more reason to turn it on in the lead's build only. Workers don't
 need it anyway, since the lead does all the measuring.
 

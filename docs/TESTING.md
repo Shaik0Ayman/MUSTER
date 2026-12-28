@@ -19,10 +19,11 @@ and a port can be "unplugged".
 | `test_trio_task` | the trio demo's task: the series matches its closed form, result encoding round-trips, the PWM hook gets the reported duty |
 | `test_uart_link` | the byte-stream link: framing, resync after corruption, a lead with two workers on separate cables, a pulled cable |
 | `test_multilink` | CAN + SPI-like buses: routes, link-priced placement, unplug/replug, broadcasts |
+| `test_hardening` | hand-made frames against one board: oversized CALL and RESULT, reboots, call IDs wrapping, ID theft, reserved IDs, event numbers wrapping |
 | `test_spi_frame` | SPI packet framing and CRC |
 | `test_spi_link` | SPI queues, master/slave logic, two boards over the in-memory wire, bit flips, cable pull |
 
-`make -C firmware/test` also runs two build checks before the binaries:
+`make -C firmware/test` also runs three build checks before the binaries:
 
 * `guards`: every portable link header compiles as plain C with `ARDUINO` defined and
   no ESP32, the way an Arduino AVR build sees it, so platform code can't leak into a

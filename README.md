@@ -6,7 +6,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL v3"></a>
   <img src="https://img.shields.io/badge/core-C99%20%2F%20C%2B%2B11-informational" alt="C99 core">
   <img src="https://img.shields.io/badge/links-CAN%20%C2%B7%20SPI%20%C2%B7%20UART%20%C2%B7%20ESP--NOW-informational" alt="Links">
-  <img src="https://img.shields.io/badge/host%20checks-215%20passing-brightgreen" alt="215 host checks passing">
+  <img src="https://img.shields.io/badge/host%20checks-234%20passing-brightgreen" alt="234 host checks passing">
   <a href="docs/BOARDS.md"><img src="https://img.shields.io/badge/compiles%20on-22%20boards-brightgreen" alt="Compiles on 22 boards"></a>
 </p>
 
@@ -56,7 +56,7 @@ several of these at once, and the runtime is small enough to run on an ATmega328
 
 > [!NOTE]
 > **Where things stand:** the UART and ESP-NOW links have run on real boards. CAN and
-> SPI have only run in simulation so far. Everything passes 215 simulated checks in both
+> SPI have only run in simulation so far. Everything passes 234 simulated checks in both
 > C99 and C++11, and the runtime compiles for 22 boards from AVR, ESP32, STM32, RP2040,
 > nRF52, SAMD, NXP Teensy and Renesas. The [Status](#status) section has the details.
 
@@ -78,13 +78,13 @@ It depends on what you have on your desk:
 
 ## Try it without hardware
 
-You need `gcc` (or `clang`) and `make`.
+You need `gcc` (or `clang`), `make` and `python3`.
 
 ```bash
 git clone https://github.com/Shaik0Ayman/MUSTER.git
 cd MUSTER
 
-make -C firmware/test          # 215 checks: failover, lost frames, all four links
+make -C firmware/test          # 234 checks: failover, lost frames, link logic (not the CAN drivers)
 make -C firmware/test cpp      # the same tests built as C++11, the way Arduino builds them
 ```
 
@@ -197,7 +197,7 @@ A few ideas hold the whole thing together:
   board twice, the board answers the second one from a small cache instead of running
   the task again.
 - **There's no `malloc`, no threads and no recursion.** Everything is allocated
-  statically. A minimal worker on an ATmega328P uses 8.9 KB of flash and 492 B of RAM.
+  statically. A minimal worker on an ATmega328P uses 9.2 KB of flash and 496 B of RAM.
 
 Here's what happens when a board goes quiet:
 
@@ -544,7 +544,8 @@ with the most RAM by default.
 <details>
 <summary><b>Will a task ever run twice?</b></summary>
 
-Not on the same board, since resends are answered from a cache. On two different boards
+Not on the same board while it still remembers the call: resends are answered from a small
+cache (the last 4 calls, or 1 on an AVR). On two different boards
 it can happen, if the first board went quiet partway through a task and the lead moved
 the call. So make tasks safe to repeat, or keep them shorter than the call timeout. Pure
 maths functions are ideal.
@@ -594,8 +595,8 @@ hardware. Please don't use it for anything safety-critical.
 | Portability across MCU families | The self-test compiles for [22 boards](docs/BOARDS.md) (2026-11-07); **not flashed to them yet** |
 | M7: local LLM evaluation | Replaced by the MCP server (decision 21) |
 
-In numbers: 215 host checks pass in C99 and C++11, and there are 83 toolchain tests. A
-minimal ATmega328P worker takes 8.9 KB of flash and 492 B of static RAM, and the
+In numbers: 234 host checks pass in C99 and C++11, and there are 158 toolchain tests. A
+minimal ATmega328P worker takes 9.2 KB of flash and 496 B of static RAM, and the
 self-test cluster fits on everything from a 2 KB Uno to a Teensy 4.1. On the ESP-NOW
 `trio`, an ESP32 worker averaged about 900 µs of compute per call.
 
