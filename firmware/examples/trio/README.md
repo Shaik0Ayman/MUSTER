@@ -73,8 +73,9 @@ With the Arduino IDE: copy the repo's `firmware/` folder to `Documents/Arduino/l
 install the **esp32 core 3.x** (needed for the C6), open `muster_trio/muster_trio.ino`, pick
 *ESP32 Dev Module* for the DevKits and *ESP32C6 Dev Module* for the C6, upload.
 
-The C6 DevKit has two USB-C ports. Use the one labelled **UART** (it has the USB-serial chip);
-on the other one, set *USB CDC On Boot: Enabled* to see serial output.
+The C6 DevKit has two USB-C ports. In the Arduino IDE, use the one labelled
+**UART** (it has the USB-serial chip), or the other one with *USB CDC On Boot: Enabled*.
+The PlatformIO `lead_c6` env already enables that, so use the native **USB** port with it.
 
 ### 3. Watch it
 Join the WiFi **muster-trio** (password **muster123**) from a phone or laptop and open

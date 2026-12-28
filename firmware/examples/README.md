@@ -2,7 +2,7 @@
 
 Hand-written PlatformIO projects that use the runtime directly. (Projects generated
 from a plain C++ program by `muster-cli` are described in the top-level README.)
-Each one builds with `pio run -d firmware/examples/<name>`, and CI builds them all.
+Each one builds with `pio run -d firmware/examples/<name>`, and CI is set up to build them all.
 
 | Example | Boards | Link | What it shows | Hardware status |
 |---|---|---|---|---|

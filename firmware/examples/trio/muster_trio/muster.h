@@ -104,7 +104,7 @@ extern "C"
  * MUSTER_MAX_RETRIES times) and gives up after this deadline. It must
  * outlast a resend plus every retry the lead may make in turn.             */
 #ifndef MUSTER_CALL_DEADLINE_MS
-#define MUSTER_CALL_DEADLINE_MS (MUSTER_CALL_TIMEOUT_MS * (2u * MUSTER_MAX_RETRIES + 2u))
+#define MUSTER_CALL_DEADLINE_MS ((uint32_t)MUSTER_CALL_TIMEOUT_MS * (2u * MUSTER_MAX_RETRIES + 2u))
 #endif
 /* The lead also runs the application and coordinates the bus, so running a
  * task locally is not free. This penalty is what lets idle workers win
@@ -267,6 +267,7 @@ extern "C"
         uint16_t args_crc;
         int8_t status;
         uint16_t len;
+        uint32_t at; /* when it finished: too old = the call ID came round again */
         uint8_t buf[MUSTER_MAX_RET];
     } muster_done;
 
@@ -786,7 +787,9 @@ static int8_t m_run_local(muster_t *m, uint8_t task, const uint8_t *args, uint16
 
 /* ---------------------------------------------------- duplicate cache */
 /* A call is the same call if sender, call ID, task and arguments all match;
- * the argument CRC guards against call IDs reused after a restart.        */
+ * the argument CRC guards against call IDs reused after a restart. Call IDs
+ * are 8-bit, so an entry older than any resend could be is a different call
+ * that happens to look the same (a sensor read with no arguments).        */
 static muster_done *m_done_find(muster_t *m, uint8_t src, uint8_t call_id,
                                 uint8_t task, uint16_t crc)
 {
@@ -795,7 +798,8 @@ static muster_done *m_done_find(muster_t *m, uint8_t src, uint8_t call_id,
     {
         muster_done *d = &m->done[i];
         if (d->used && d->src == src && d->call_id == call_id &&
-            d->task == task && d->args_crc == crc)
+            d->task == task && d->args_crc == crc &&
+            m->millis() - d->at <= MUSTER_CALL_DEADLINE_MS)
             return d;
     }
     return 0;
@@ -828,6 +832,7 @@ static void m_run_call(muster_t *m, uint8_t lk, uint8_t src, uint8_t call_id, ui
     {
         d = m_done_claim(m, src, call_id, task, crc);
         d->status = m_run_local(m, task, args, alen, d->buf, sizeof d->buf, &d->len);
+        d->at = m->millis();
         d->used = 1;
     }
     m_send_result(m, lk, src, call_id, d->status, d->buf, d->len);
@@ -995,15 +1000,29 @@ static void m_release(muster_t *m, muster_pending *p)
     p->node = MUSTER_NO_NODE;
 }
 
+/* Next call ID that no call in flight is using: 256 quick calls can go by
+ * while one waits out its retries. */
+static uint8_t m_next_call(muster_t *m)
+{
+    uint8_t i, id = m->next_call++;
+    for (i = 0; i < MUSTER_MAX_PENDING; i++)
+        if (m->pend[i].used && m->pend[i].call_id == id)
+        {
+            id = m->next_call++;
+            i = 0xFFu; /* look at every slot again */
+        }
+    return id;
+}
+
 static muster_pending *m_pend_alloc(muster_t *m)
 {
-    uint8_t i;
+    uint8_t i, id = m_next_call(m);
     for (i = 0; i < MUSTER_MAX_PENDING; i++)
         if (!m->pend[i].used)
         {
             memset(&m->pend[i], 0, sizeof m->pend[i]);
             m->pend[i].used = 1;
-            m->pend[i].call_id = m->next_call++;
+            m->pend[i].call_id = id;
             m->pend[i].node = MUSTER_NO_NODE;
             m->pend[i].status = MUSTER_PENDING;
 #if MUSTER_TELEMETRY
@@ -1047,13 +1066,17 @@ static void m_finish(muster_t *m, muster_pending *p, int8_t status,
         d->len = len;
         if (len)
             memcpy(d->buf, ret, len);
+        d->at = m->millis();
         d->used = 1;
         m_send_result(m, M_ROUTED, p->origin, p->origin_call, status, ret, len);
         p->used = 0;
         return;
     }
     if (len > MUSTER_MAX_MSG)
-        len = MUSTER_MAX_MSG;
+    { /* one frame can carry more than MUSTER_MAX_MSG */
+        len = 0;
+        status = MUSTER_ERR;
+    }
     if (len)
         memcpy(p->buf, ret, len);
     p->len = len;
@@ -1214,6 +1237,22 @@ static void m_place_modules(muster_t *m)
 #endif
 
 /* ---------------------------------------------------- message handling */
+/* A board that sends JOIN may have rebooted, and then its call IDs start
+ * again: forget its old calls, or a new one would get an old one's answer. */
+static void m_forget_calls(muster_t *m, uint8_t src)
+{
+    uint8_t i;
+    for (i = 0; i < MUSTER_DEDUPE; i++)
+        if (m->done[i].src == src)
+            m->done[i].used = 0;
+    for (i = 0; i < MUSTER_MAX_PENDING; i++)
+        if (m->pend[i].used && m->pend[i].origin == src)
+        {
+            m_release(m, &m->pend[i]);
+            m->pend[i].used = 0;
+        }
+}
+
 static void m_on_join(muster_t *m, muster_rbuf *r, uint8_t lk, uint8_t src)
 {
     uint8_t ver = muster_get_u8(r), cores, flags;
@@ -1253,6 +1292,7 @@ static void m_on_join(muster_t *m, muster_rbuf *r, uint8_t lk, uint8_t src)
         m_send_ack(m, src, MUSTER_ACK_FULL, uid);
         return;
     }
+    m_forget_calls(m, src);
     n->uid = uid;
 #if MUSTER_MAX_MODULES > 0
     n->mods = (uint8_t)(modules & ((1u << MUSTER_MAX_MODULES) - 1u));
@@ -1342,6 +1382,11 @@ static void m_on_call(muster_t *m, muster_rbuf *r, const uint8_t *b, uint16_t le
             m_run_call(m, lk, src, call_id, task, args, alen);
         return;
     }
+    if (alen > MUSTER_MAX_ARGS)
+    { /* one frame can carry more than MUSTER_MAX_MSG; we could not forward it */
+        m_send_result(m, lk, src, call_id, MUSTER_ERR, 0, 0);
+        return;
+    }
     if (task >= MUSTER_MAX_TASKS)
     { /* worker asked: place  */
         m_send_result(m, lk, src, call_id, MUSTER_ENOHOST, 0, 0);
@@ -1408,7 +1453,10 @@ static void m_on_result(muster_t *m, muster_rbuf *r, const uint8_t *b, uint16_t 
             if (src != m->lead)
                 return;
             if (rl > MUSTER_MAX_MSG)
-                rl = MUSTER_MAX_MSG;
+            {
+                rl = 0;
+                st = MUSTER_ERR;
+            }
             if (rl)
                 memcpy(p->buf, ret, rl);
             p->len = rl;
@@ -1460,8 +1508,8 @@ static void m_handle(muster_t *m, uint8_t lk, const uint8_t *b, uint16_t len)
     type = muster_get_u8(&r);
     src = muster_get_u8(&r);
     dst = muster_get_u8(&r);
-    if (r.err || src == m->id)
-        return;
+    if (r.err || src == m->id || src >= MUSTER_NO_NODE)
+        return; /* 0xFE and 0xFF are not boards: a reply to 0xFF reaches everyone */
     if (dst != m->id && dst != MUSTER_BROADCAST)
         return;
 
@@ -1470,9 +1518,12 @@ static void m_handle(muster_t *m, uint8_t lk, const uint8_t *b, uint16_t len)
         /* A node we don't know (we restarted) or wrote off (it went quiet
          * but is back) is told to rejoin, so its capabilities are fresh.  */
         muster_node *n = m_node(m, src);
-        if (n && n->alive)
+        if (type == M_JOIN)
+            ; /* m_on_join checks the uid first: it may be another board with
+               * this ID, which must not keep a dead one looking alive      */
+        else if (n && n->alive)
             m_route_heard(m, &n->rt, lk, m->millis());
-        else if (type != M_JOIN)
+        else
         {
             m_send_ack(m, src, MUSTER_ACK_REJOIN, MUSTER_UID_ANY);
             return;
@@ -1639,6 +1690,7 @@ static void m_poll_lead(muster_t *m, uint32_t now)
             continue;
         idx = p->node;
         nd = &m->nodes[idx];
+        now = m->millis(); /* a task run above may have taken time and made calls */
         if (nd->alive && now - p->sent_at <= MUSTER_CALL_TIMEOUT_MS)
             continue;
         /* Still talking since we sent it? Then the CALL or RESULT was lost,
@@ -2034,7 +2086,8 @@ uint16_t muster_telemetry_frame(muster_t *m, uint8_t *buf, uint16_t cap)
         muster_put_u32(&w, t->lat_max);
     }
     /* recent events, oldest first; the host drops the ones it has seen by seq */
-    k = (uint8_t)(m->tel.ev_seq < MUSTER_TEL_EVENTS ? m->tel.ev_seq : MUSTER_TEL_EVENTS);
+    for (i = 0, k = 0; i < MUSTER_TEL_EVENTS; i++) /* not from ev_seq: it wraps */
+        k = (uint8_t)(k + (m->tel.ev[i].ev ? 1u : 0u));
     muster_put_u8(&w, k);
     for (i = 0; i < k; i++)
     {
